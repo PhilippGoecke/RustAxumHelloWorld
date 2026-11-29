@@ -1,0 +1,171 @@
+FROM debian:trixie-slim as builder
+
+ARG DEBIAN_FRONTEND=noninteractive
+
+# install rustup dependencies
+RUN apt update && apt upgrade -y \
+  # install dependencies
+  && apt install -y --no-install-recommends --no-install-suggests gcc libc6-dev curl ca-certificates \
+  # install rustup
+  && apt install -y --no-install-recommends --no-install-suggests rustup \
+  && rm -rf "/var/lib/apt/lists/*" \
+  && rm -rf /var/cache/apt/archives
+
+# add user and set home directory
+ARG USER=rust
+RUN useradd --create-home --shell /bin/bash $USER
+ARG HOME="/home/$USER"
+WORKDIR $HOME
+USER $USER
+
+ENV PATH="$HOME/.cargo/bin:$PATH"
+
+RUN rustup default stable
+
+WORKDIR /app
+
+# Scaffold a minimal axum "hello world" app
+RUN cargo new --bin hello_world
+
+WORKDIR /app/hello_world
+
+# Add axum, tokio and serde dependencies
+RUN cargo add axum \
+  && cargo add tokio --features macros,rt-multi-thread \
+  && cargo add serde --features derive
+
+# Capture the Rust and cargo versions used to build this image
+RUN rustc --version | awk '{print $2}' > /app/hello_world/.rust_version \
+  && cargo --version | awk '{print $2}' > /app/hello_world/.cargo_version \
+  && cargo tree -i axum --depth 0 | awk 'NR==1{print $2}' | sed 's/^v//' > /app/hello_world/.axum_version
+
+# Replace main.rs with a "Hello World" / "Hello $name!" axum handler mounted at "/"
+RUN cat > src/main.rs <<'EOF'
+use axum::{extract::Query, response::IntoResponse, routing::get, Router};
+use serde::Deserialize;
+
+const RUST_VERSION: &str = include_str!("../.rust_version");
+const CARGO_VERSION: &str = include_str!("../.cargo_version");
+const AXUM_VERSION: &str = include_str!("../.axum_version");
+
+#[derive(Debug, Deserialize)]
+pub struct HelloParams {
+    pub name: Option<String>,
+}
+
+async fn index(Query(params): Query<HelloParams>) -> impl IntoResponse {
+    let greeting = match params.name {
+        Some(name) if !name.is_empty() => format!("Hello {name}!"),
+        _ => "Hello World!".to_string(),
+    };
+
+    let html = format!(r#"<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{greeting}</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css" rel="stylesheet">
+    <style>
+      :root {{ color-scheme: dark; }}
+      body {{
+        min-height: 100vh;
+        background:
+          radial-gradient(circle at 15% 20%, rgba(13,202,240,.18), transparent 24rem),
+          radial-gradient(circle at 85% 80%, rgba(111,66,193,.22), transparent 28rem),
+          #09111f;
+        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      }}
+      .hero {{ min-height: 100vh; }}
+      .glass {{
+        background: rgba(255,255,255,.07);
+        border: 1px solid rgba(255,255,255,.12);
+        backdrop-filter: blur(18px);
+        box-shadow: 0 1.5rem 4rem rgba(0,0,0,.35);
+      }}
+      .version {{ background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.08); }}
+      .name-input {{ background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.16); color: white; }}
+      .name-input:focus {{ background: rgba(255,255,255,.12); border-color: #6ea8fe; color: white; box-shadow: 0 0 0 .25rem rgba(13,110,253,.25); }}
+      .name-input::placeholder {{ color: rgba(255,255,255,.55); }}
+    </style>
+  </head>
+  <body class="text-light">
+    <main class="hero d-flex align-items-center py-5">
+      <div class="container">
+        <div class="glass rounded-5 p-4 p-md-5 mx-auto" style="max-width: 780px">
+          <span class="badge rounded-pill text-bg-primary px-3 py-2 mb-4">Rust + Axum</span>
+          <h1 class="display-3 fw-bold mb-3">{greeting}</h1>
+          <p class="lead text-white-50 mb-4">A tiny, lightning-fast greeting service running in the cloud.</p>
+
+          <form class="row g-2 mb-5" action="/" method="get">
+            <div class="col-sm">
+              <label class="visually-hidden" for="name">Your name</label>
+              <input class="form-control form-control-lg name-input" id="name" name="name" placeholder="What's your name?" autocomplete="name">
+            </div>
+            <div class="col-sm-auto">
+              <button class="btn btn-primary btn-lg px-4 w-100" type="submit">Say hello</button>
+            </div>
+          </form>
+
+          <div class="row g-3">
+            <div class="col-md-4">
+              <div class="version rounded-4 p-3 h-100"><small class="text-white-50 d-block mb-1">Rust</small><strong>{}</strong></div>
+            </div>
+            <div class="col-md-4">
+              <div class="version rounded-4 p-3 h-100"><small class="text-white-50 d-block mb-1">Cargo</small><strong>{}</strong></div>
+            </div>
+            <div class="col-md-4">
+              <div class="version rounded-4 p-3 h-100"><small class="text-white-50 d-block mb-1">Axum</small><strong>{}</strong></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </body>
+</html>"#,
+        RUST_VERSION.trim(),
+        CARGO_VERSION.trim(),
+        AXUM_VERSION.trim()
+    );
+
+    axum::response::Html(html)
+}
+
+#[tokio::main]
+async fn main() {
+    let app = Router::new().route("/", get(index));
+    let bind = std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:5000".to_string());
+    let listener = tokio::net::TcpListener::bind(&bind).await.unwrap();
+    axum::serve(listener, app).await.unwrap();
+}
+EOF
+
+# Build the release binary
+RUN cargo build --release
+
+# new stage for Rust app
+FROM debian:trixie-slim as runtime
+
+# install dependencies
+RUN apt update && apt upgrade -y \
+  && apt install -y --no-install-recommends --no-install-suggests ca-certificates libssl3 \
+  && rm -rf "/var/lib/apt/lists/*" \
+  && rm -rf /var/cache/apt/archives
+
+# add user and set home directory
+ARG USER=rust
+RUN useradd --create-home --shell /bin/bash $USER
+ARG HOME="/home/$USER"
+WORKDIR $HOME
+USER $USER
+
+WORKDIR /srv/app
+
+# Copy compiled binary from the builder
+COPY --from=builder --chown=$USER:$USER /app/hello_world/target/release/hello_world /usr/local/bin/hello_world
+
+EXPOSE 5000
+
+ENV BIND_ADDR=0.0.0.0:5000
+
+CMD ["hello_world"]
