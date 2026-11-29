@@ -32,7 +32,12 @@ WORKDIR /app/hello_world
 # Add axum, tokio and serde dependencies
 RUN cargo add axum \
   && cargo add tokio --features macros,rt-multi-thread \
-  && cargo add serde --features derive
+  && cargo add serde --features derive \
+  && cargo add tower-http --features fs
+
+# Download Bootstrap so it is served by the application instead of a CDN
+RUN mkdir -p static \
+  && curl -fsSL https://cdn.jsdelivr.net/npm/bootstrap@5.3.9/dist/css/bootstrap.min.css -o static/bootstrap.min.css
 
 # Capture the Rust and cargo versions used to build this image
 RUN rustc --version | awk '{print $2}' > /app/hello_world/.rust_version \
@@ -42,6 +47,7 @@ RUN rustc --version | awk '{print $2}' > /app/hello_world/.rust_version \
 # Replace main.rs with a "Hello World" / "Hello $name!" axum handler mounted at "/"
 RUN cat > src/main.rs <<'EOF'
 use axum::{extract::Query, response::IntoResponse, routing::get, Router};
+use tower_http::services::ServeDir;
 use serde::Deserialize;
 
 const RUST_VERSION: &str = include_str!("../.rust_version");
@@ -65,7 +71,7 @@ async fn index(Query(params): Query<HelloParams>) -> impl IntoResponse {
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{greeting}</title>
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="/assets/bootstrap.min.css" rel="stylesheet">
     <style>
       :root {{ color-scheme: dark; }}
       body {{
@@ -133,7 +139,9 @@ async fn index(Query(params): Query<HelloParams>) -> impl IntoResponse {
 
 #[tokio::main]
 async fn main() {
-    let app = Router::new().route("/", get(index));
+    let app = Router::new()
+      .route("/", get(index))
+      .nest_service("/assets", ServeDir::new("/srv/app/static"));
     let bind = std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:5000".to_string());
     let listener = tokio::net::TcpListener::bind(&bind).await.unwrap();
     axum::serve(listener, app).await.unwrap();
@@ -163,6 +171,7 @@ WORKDIR /srv/app
 
 # Copy compiled binary from the builder
 COPY --from=builder --chown=$USER:$USER /app/hello_world/target/release/hello_world /usr/local/bin/hello_world
+COPY --from=builder --chown=$USER:$USER /app/hello_world/static /srv/app/static
 
 EXPOSE 5000
 
