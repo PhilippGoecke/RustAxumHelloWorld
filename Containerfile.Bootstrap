@@ -33,6 +33,8 @@ WORKDIR /app/hello_world
 RUN cargo add axum \
   && cargo add tokio --features macros,rt-multi-thread \
   && cargo add serde --features derive \
+  && cargo add tracing \
+  && cargo add tracing-subscriber --features fmt \
   && cargo add tower-http --features fs
 
 # Download Bootstrap so it is served by the application instead of a CDN
@@ -61,6 +63,7 @@ pub struct HelloParams {
 }
 
 async fn index(Query(params): Query<HelloParams>) -> impl IntoResponse {
+  tracing::debug!("Handling greeting request");
     let greeting = match params.name {
         Some(name) if !name.is_empty() => format!("Hello {name}!"),
         _ => "Hello World!".to_string(),
@@ -140,11 +143,17 @@ async fn index(Query(params): Query<HelloParams>) -> impl IntoResponse {
 
 #[tokio::main]
 async fn main() {
+  tracing_subscriber::fmt()
+    .with_max_level(tracing::Level::DEBUG)
+    .with_writer(std::io::stdout)
+    .init();
+
     let app = Router::new()
       .route("/", get(index))
       .route_service("/favicon.ico", ServeFile::new("/srv/app/static/favicon.ico"))
       .nest_service("/assets", ServeDir::new("/srv/app/static"));
     let bind = std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:5000".to_string());
+    tracing::info!(%bind, "Starting production greeting service");
     let listener = tokio::net::TcpListener::bind(&bind).await.unwrap();
     axum::serve(listener, app).await.unwrap();
 }
