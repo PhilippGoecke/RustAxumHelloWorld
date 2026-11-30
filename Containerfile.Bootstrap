@@ -1,4 +1,4 @@
-FROM debian:trixie-slim as builder
+Bei heutiger Bare Metal Betriebsart hat ein Angreifer nach erfolgreichem FROM debian:trixie-slim as builder
 
 ARG DEBIAN_FRONTEND=noninteractive
 
@@ -37,7 +37,8 @@ RUN cargo add axum \
 
 # Download Bootstrap so it is served by the application instead of a CDN
 RUN mkdir -p static \
-  && curl -fsSL https://cdn.jsdelivr.net/npm/bootstrap@5.3.9/dist/css/bootstrap.min.css -o static/bootstrap.min.css
+  && curl -fsSL https://cdn.jsdelivr.net/npm/bootstrap@5.3.9/dist/css/bootstrap.min.css -o static/bootstrap.min.css \
+  && curl -fsSL https://getbootstrap.com/docs/5.3/assets/img/favicons/favicon.ico -o static/favicon.ico
 
 # Capture the Rust and cargo versions used to build this image
 RUN rustc --version | awk '{print $2}' > /app/hello_world/.rust_version \
@@ -47,7 +48,7 @@ RUN rustc --version | awk '{print $2}' > /app/hello_world/.rust_version \
 # Replace main.rs with a "Hello World" / "Hello $name!" axum handler mounted at "/"
 RUN cat > src/main.rs <<'EOF'
 use axum::{extract::Query, response::IntoResponse, routing::get, Router};
-use tower_http::services::ServeDir;
+use tower_http::services::{ServeDir, ServeFile};
 use serde::Deserialize;
 
 const RUST_VERSION: &str = include_str!("../.rust_version");
@@ -141,6 +142,7 @@ async fn index(Query(params): Query<HelloParams>) -> impl IntoResponse {
 async fn main() {
     let app = Router::new()
       .route("/", get(index))
+      .route_service("/favicon.ico", ServeFile::new("/srv/app/static/favicon.ico"))
       .nest_service("/assets", ServeDir::new("/srv/app/static"));
     let bind = std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:5000".to_string());
     let listener = tokio::net::TcpListener::bind(&bind).await.unwrap();
