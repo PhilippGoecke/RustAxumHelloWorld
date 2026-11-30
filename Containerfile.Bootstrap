@@ -1,4 +1,4 @@
-Bei heutiger Bare Metal Betriebsart hat ein Angreifer nach erfolgreichem FROM debian:trixie-slim as builder
+FROM debian:trixie-slim as builder
 
 ARG DEBIAN_FRONTEND=noninteractive
 
